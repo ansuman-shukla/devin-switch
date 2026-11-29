@@ -1429,6 +1429,24 @@ async def in_process(native, capabilities=None):
         await bridge.close()
 
 
+def test_gui_bridge_upkeep_prunes_stale_native_cache_copies(acp_native):
+    # Not the default login: the warm agent started beside the upkeep keeps that one in use.
+    cache = acp_native.store.directory("ansuman-2") / "cache/devin/cli"
+    cache.mkdir(parents=True)
+    stale = cache / "model_configs_v7.0123456789abcdef.bin"
+    fresh = cache / "model_configs_v7.1111111111111111.bin"
+    for copy in (stale, fresh):
+        copy.write_text("cached")
+    os.utime(stale, (time.time() - 8 * 24 * 3600,) * 2)
+
+    async def scenario():
+        async with in_process(acp_native):
+            await until(lambda: not stale.exists())
+
+    asyncio.run(scenario())
+    assert fresh.exists()
+
+
 def test_gui_handoff_waits_for_inflight_controls_and_restores_their_settings(
     acp_native, tmp_path, monkeypatch
 ):

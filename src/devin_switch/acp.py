@@ -1535,11 +1535,17 @@ class Bridge:
     async def upkeep(self):
         """Daily housekeeping, in the background and never during a chat open.
 
-        Old launch records slow every chat open, native logs and agent-browser caches were
-        never deleted, and tool folders that logins filled privately are moved to the one
-        shared copy.
+        Old launch records slow every chat open; native logs, the native's cache copies and
+        agent-browser caches were never deleted; and tool folders that logins filled
+        privately are moved to the one shared copy.
         """
-        for task in (sessions.prune, sessions.prune_logs, agent_browser.sweep, tool_folders.adopt):
+        for task in (
+            sessions.prune,
+            sessions.prune_logs,
+            sessions.prune_cache,
+            agent_browser.sweep,
+            tool_folders.adopt,
+        ):
             # The sweep asks `ps` which Chrome is running.
             with suppress(OSError, SwitchError, subprocess.SubprocessError):
                 await asyncio.to_thread(task, self.native.store)

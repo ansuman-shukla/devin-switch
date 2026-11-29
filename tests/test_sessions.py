@@ -672,7 +672,7 @@ def test_prune_cache_removes_nothing_while_running_processes_are_unknown(
 
     asked = tmp_path / "asked"
     monkeypatch.setattr(
-        tool_folders, "PROCESSES", ("/bin/sh", "-c", f"echo asked >> {asked}; exit 1")
+        tool_folders, "PROCESSES", ("/bin/sh", "-c", f'echo asked >> "{asked}"; exit 1')
     )
     now = time.time()
     day = 24 * 3600
@@ -706,6 +706,21 @@ def test_prune_cache_skips_a_copy_that_vanished_after_the_listing(store, monkeyp
 
     assert sessions.prune_cache(store, now=now) == 2
     assert not any(copy.exists() for copy in copies)
+
+
+@pytest.mark.parametrize("mode", [0o000, 0o500], ids=["cannot be listed", "cannot be written"])
+def test_prune_cache_still_prunes_the_logins_after_one_it_cannot_prune(store, mode):
+    from devin_switch import sessions
+
+    now = time.time()
+    name = "model_configs_v7.0123456789abcdef.bin"
+    stuck, pruned = (cache_copy(store, login, name, 8, now) for login in ("ansuman-1", "ansuman-2"))
+    stuck.parent.chmod(mode)
+    try:
+        assert sessions.prune_cache(store, now=now) == 1
+    finally:
+        stuck.parent.chmod(0o700)
+    assert stuck.exists() and not pruned.exists()
 
 
 @pytest.mark.parametrize("linked", ["cache", "cache/devin", "cache/devin/cli"])

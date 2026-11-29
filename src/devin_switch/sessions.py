@@ -235,7 +235,10 @@ def prune_cache(store: Store, *, now: float | None = None) -> int:
         # A link on the way there would delete outside this login.
         if folder.resolve() != base.resolve() / "cache" / NATIVE_FOLDER / "cli":
             continue
-        copies = [path for path in tool_folders.entries(folder) if stale_copy(path, now)]
+        try:
+            copies = [path for path in tool_folders.entries(folder) if stale_copy(path, now)]
+        except OSError:
+            continue  # A folder that cannot be listed: the other logins are still pruned.
         if copies:
             stale[base.name] = copies
     # Asked only when something is stale; unknown processes count as every login in use.
@@ -247,7 +250,10 @@ def prune_cache(store: Store, *, now: float | None = None) -> int:
         if name in running or store.in_use(name):
             continue
         for path in copies:
-            path.unlink(missing_ok=True)
+            try:
+                path.unlink()
+            except OSError:
+                continue  # Gone meanwhile, or it cannot be removed: the rest still goes.
             removed += 1
     return removed
 

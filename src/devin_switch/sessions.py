@@ -1,6 +1,8 @@
 import json
 import os
+import re
 import sqlite3
+import stat
 import subprocess
 import time
 import uuid
@@ -9,8 +11,16 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
+from devin_switch import tool_folders
 from devin_switch.native import Native
-from devin_switch.store import Account, Store, SwitchError, private_directory, write_json
+from devin_switch.store import (
+    NATIVE_FOLDER,
+    Account,
+    Store,
+    SwitchError,
+    private_directory,
+    write_json,
+)
 
 
 @dataclass(frozen=True)
@@ -139,6 +149,8 @@ def run_pid(store: Store, run_id: str) -> int | None:
 
 PRUNE_AGE = 7 * 24 * 3600
 PRUNE_INTERVAL = 24 * 3600
+# `<name>.<identity>.bin`: the identity is the start of the digest the native stores inside.
+CACHE_COPY = re.compile(r".+\.[0-9a-f]{16}\.bin")
 
 
 def prune(store: Store, *, now: float | None = None) -> int:
@@ -189,6 +201,54 @@ def prune_logs(store: Store, *, now: float | None = None) -> int:
             continue
         path.unlink()
         removed += 1
+    return removed
+
+
+def stale_copy(path: Path, now: float) -> bool:
+    """Whether this is a regular file named like a cache copy and not written for a week."""
+    if not CACHE_COPY.fullmatch(path.name):
+        return False
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        # Gone since the listing: its native replaced it, or another window's upkeep ran.
+        return False
+    return stat.S_ISREG(info.st_mode) and now - info.st_mtime >= PRUNE_AGE
+
+
+def prune_cache(store: Store, *, now: float | None = None) -> int:
+    """Delete native cache copies not written for a week, at most once a day.
+
+    The native keeps what it fetched (model list, user status, team settings, ...) in a
+    login's `cache/devin/cli` as `<name>.<identity>.bin`, and the identity covers the API
+    server address. Every relayed native is told its relay's own loopback address, so each
+    chat start writes copies no later native can read, and none was ever removed. Only
+    regular files with such a name directly in that folder go, and only in logins nothing
+    runs on: a login in use waits for a later run.
+    """
+    now = time.time() if now is None else now
+    if not store.due("cache-pruned.json", PRUNE_INTERVAL, now):
+        return 0
+    stale: dict[str, list[Path]] = {}
+    for base in tool_folders.logins(store):
+        folder = base / "cache" / NATIVE_FOLDER / "cli"
+        # A link on the way there would delete outside this login.
+        if folder.resolve() != base.resolve() / "cache" / NATIVE_FOLDER / "cli":
+            continue
+        copies = [path for path in tool_folders.entries(folder) if stale_copy(path, now)]
+        if copies:
+            stale[base.name] = copies
+    # Asked only when something is stale; unknown processes count as every login in use.
+    running = tool_folders.running_logins(store) if stale else set()
+    if running is None:
+        return 0
+    removed = 0
+    for name, copies in stale.items():
+        if name in running or store.in_use(name):
+            continue
+        for path in copies:
+            path.unlink(missing_ok=True)
+            removed += 1
     return removed
 
 

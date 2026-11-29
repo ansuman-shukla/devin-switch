@@ -554,6 +554,179 @@ def test_prune_logs_removes_only_native_logs_not_written_for_a_week(store, tmp_p
     assert not (store.root / "runs-pruned.json").exists()
 
 
+def cache_copy(store: Store, login: str, name: str, days: float, now: float) -> Path:
+    """A file in a login's native cache folder, last written `days` ago."""
+    copy = store.root / "accounts" / login / "cache/devin/cli" / name
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_text("cached")
+    os.utime(copy, (now - days * 24 * 3600,) * 2)
+    return copy
+
+
+def test_prune_cache_removes_only_native_cache_copies_not_written_for_a_week(store, tmp_path):
+    from devin_switch import sessions
+
+    now = float(int(time.time()))  # Whole seconds, so a copy can be exactly a week old.
+    day = 24 * 3600
+    # No native has cached anything yet; that still counts as the day's run.
+    assert sessions.prune_cache(store, now=now - 2 * day) == 0
+
+    def aged(path, days, text="kept"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        os.utime(path, (now - days * day,) * 2)
+        return path
+
+    first = store.directory("ansuman-1")
+    cache = first / "cache/devin/cli"
+    old = [
+        cache_copy(store, "ansuman-1", "model_configs_v7.0123456789abcdef.bin", 8, now),
+        # A schema version the native no longer writes goes the same way.
+        cache_copy(store, "ansuman-1", "model_configs_v6.fedcba9876543210.bin", 40, now),
+        cache_copy(store, "ansuman-1", "user_status.0123456789abcdef.bin", 7.001, now),
+        cache_copy(store, "ansuman-1", "devin_deployment.0123456789abcdef.bin", 7, now),
+        cache_copy(store, "ansuman-2", "team_settings.00000000000000aa.bin", 9, now),
+    ]
+    kept = [
+        # Its native may still be running.
+        cache_copy(store, "ansuman-1", "model_configs_v7.1111111111111111.bin", 6.999, now),
+        cache_copy(store, "ansuman-1", "user_status.2222222222222222.bin", 0, now),
+        # Not named `<name>.<16 hex>.bin`.
+        cache_copy(store, "ansuman-1", "model_configs_v4.bin", 60, now),
+        cache_copy(store, "ansuman-1", "user_status.0123456789abcde.bin", 60, now),
+        cache_copy(store, "ansuman-1", "user_status.0123456789abcdeg.bin", 60, now),
+        cache_copy(store, "ansuman-1", "user_status.0123456789abcdef0.bin", 60, now),
+        cache_copy(store, "ansuman-1", ".0123456789abcdef.bin", 60, now),
+        cache_copy(store, "ansuman-1", "user_status.0123456789abcdef.bin.part", 60, now),
+        cache_copy(store, "ansuman-1", "0123456789abcdef.bin", 60, now),
+        # Not directly in a login's `cache/devin/cli`.
+        cache_copy(store, "ansuman-1", "tools/fd.0123456789abcdef.bin", 60, now),
+        aged(cache.parent / "model_configs_v7.0123456789abcdef.bin", 60),
+        aged(cache.parent / "telemetry_state.json", 60),
+        aged(first / "cache/uv/wheel.0123456789abcdef.bin", 60),
+        aged(first / "data/devin/credentials.toml", 60),
+        aged(store.root / "shared/cli/model_configs_v7.0123456789abcdef.bin", 60),
+        # Not a saved login.
+        cache_copy(store, "stray", "user_status.0123456789abcdef.bin", 60, now),
+    ]
+    folder = cache / "team_settings.3333333333333333.bin"
+    aged(folder / "inside", 60)
+    os.utime(folder, (now - 60 * day,) * 2)
+    outside = aged(tmp_path / "outside.bin", 60, "not a cache copy")
+    link = cache / "user_status.4444444444444444.bin"
+    link.symlink_to(outside)
+    os.utime(link, (now - 60 * day,) * 2, follow_symlinks=False)
+
+    assert sessions.prune_cache(store, now=now) == 5
+
+    assert not any(path.exists() for path in old)
+    assert all(path.exists() for path in kept)
+    assert (folder / "inside").exists()
+    assert link.is_symlink() and outside.read_text() == "not a cache copy"
+    # At most once a day.
+    late = cache_copy(store, "ansuman-2", "managed_plugins.5555555555555555.bin", 9, now)
+    assert sessions.prune_cache(store, now=now + day - 1) == 0
+    assert late.exists()
+    assert sessions.prune_cache(store, now=now + day) == 2
+    assert not late.exists() and not (cache / "model_configs_v7.1111111111111111.bin").exists()
+    assert (cache / "user_status.2222222222222222.bin").exists()
+    # Logs and launch records keep their own daily markers.
+    assert json.loads((store.root / "cache-pruned.json").read_text()) == now + day
+    assert not (store.root / "logs-pruned.json").exists()
+
+
+def test_prune_cache_leaves_logins_in_use_for_a_later_run(store):
+    from devin_switch import sessions
+
+    with store.lock():
+        store.add("ansuman-3", None)
+    now = time.time()
+    day = 24 * 3600
+    name = "model_configs_v7.0123456789abcdef.bin"
+    held, pointed_into, idle = (
+        cache_copy(store, login, name, 8, now) for login in ("ansuman-1", "ansuman-2", "ansuman-3")
+    )
+    # A server that outlived its launch: it holds no lock, only the login's environment.
+    # Not /bin/sleep: macOS hides the environment of Apple's own binaries from ps.
+    survivor = subprocess.Popen(
+        (sys.executable, "-c", "import time; time.sleep(60)"),
+        env={**os.environ, "XDG_CACHE_HOME": str(store.root / "accounts/ansuman-2/cache")},
+    )
+    try:
+        # A launch holds its login for as long as it, or a tool it started, runs.
+        with store.account_lock(store.account("ansuman-1"), shared=True):
+            assert sessions.prune_cache(store, now=now) == 1
+        assert held.exists() and pointed_into.exists() and not idle.exists()
+    finally:
+        survivor.kill()
+        survivor.wait()
+
+    assert sessions.prune_cache(store, now=now + day) == 2
+    assert not held.exists() and not pointed_into.exists()
+
+
+def test_prune_cache_removes_nothing_while_running_processes_are_unknown(
+    store, tmp_path, monkeypatch
+):
+    from devin_switch import sessions, tool_folders
+
+    asked = tmp_path / "asked"
+    monkeypatch.setattr(
+        tool_folders, "PROCESSES", ("/bin/sh", "-c", f"echo asked >> {asked}; exit 1")
+    )
+    now = time.time()
+    day = 24 * 3600
+    fresh = cache_copy(store, "ansuman-1", "user_status.1111111111111111.bin", 1, now)
+    # Nothing is stale: the processes are not even listed.
+    assert sessions.prune_cache(store, now=now) == 0
+    assert not asked.exists()
+
+    stale = cache_copy(store, "ansuman-2", "user_status.2222222222222222.bin", 8, now)
+    assert sessions.prune_cache(store, now=now + day) == 0
+    assert stale.exists() and asked.read_text() == "asked\n"
+
+    monkeypatch.undo()
+    assert sessions.prune_cache(store, now=now + 2 * day) == 1
+    assert not stale.exists() and fresh.exists()
+
+
+def test_prune_cache_skips_a_copy_that_vanished_after_the_listing(store, monkeypatch):
+    from devin_switch import sessions, tool_folders
+
+    now = time.time()
+    name = "model_configs_v7.0123456789abcdef.bin"
+    copies = [cache_copy(store, login, name, 8, now) for login in ("ansuman-1", "ansuman-2")]
+    listing = tool_folders.entries
+
+    def with_a_vanished_copy(folder: Path) -> list[Path]:
+        # Listed first, and removed by its native or another window's upkeep before the check.
+        return [folder / "model_configs_v7.0000000000000000.bin", *listing(folder)]
+
+    monkeypatch.setattr(tool_folders, "entries", with_a_vanished_copy)
+
+    assert sessions.prune_cache(store, now=now) == 2
+    assert not any(copy.exists() for copy in copies)
+
+
+@pytest.mark.parametrize("linked", ["cache", "cache/devin", "cache/devin/cli"])
+def test_prune_cache_never_follows_a_linked_cache_folder(store, tmp_path, linked):
+    from devin_switch import sessions
+
+    now = time.time()
+    base = store.directory("ansuman-1")
+    elsewhere = tmp_path / "elsewhere"
+    inside = elsewhere / Path("cache/devin/cli").relative_to(linked)
+    inside.mkdir(parents=True)
+    (base / "cache").rmdir()
+    (base / linked).parent.mkdir(parents=True, exist_ok=True)
+    (base / linked).symlink_to(elsewhere)
+    copy = cache_copy(store, "ansuman-1", "model_configs_v7.0123456789abcdef.bin", 60, now)
+    assert copy.resolve().parent == inside.resolve()
+
+    assert sessions.prune_cache(store, now=now) == 0
+    assert copy.exists()
+
+
 def test_distinct_saved_chats_can_resume_in_same_repository(signed_in, tmp_path, monkeypatch):
     from devin_switch import sessions
 

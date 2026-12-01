@@ -475,6 +475,30 @@ chat tab.
 Switch gives chats `WHITEBOARD_CHAT_COMMAND="ds chat id"` (unless you set it), so a chat keeps
 its board across account handoffs.
 
+### Keep chat history light
+
+Devin never deletes anything from a chat's saved history. While a chat runs it rewrites the
+conversation again and again and keeps every earlier copy, it saves each subagent's whole
+transcript, and it stores every picture an agent looked at. On one machine that was 12 GB for
+237 chats, of which 2 GB was what the chats actually show.
+
+```sh
+ds slim-chats         # show the current setting
+ds slim-chats on      # off by default
+ds slim-chats off
+```
+
+When it is on, a chat that was not used for 4 days and is not open anywhere loses, once a day:
+
+- earlier copies of its messages that nothing points at any more
+- its subagents' transcripts (the chat keeps each subagent's launch card and reply)
+- the pictures agents looked at (screenshots, image files); Desktop never shows these again
+
+What you see when you open the chat stays: your messages and the pictures you attached, the
+replies, every tool card, the thinking, the revert points, and the summarized start of a long
+chat. This cannot be undone, so it is off until you turn it on. The space is reused by new
+chats at once; the file itself shrinks the next time the history database is compacted.
+
 ### Switch accounts inside Devin Desktop (experimental)
 
 The **Devin Switch ACP agent** runs the installed Devin CLI inside Desktop's chat UI,
@@ -634,6 +658,7 @@ extension.
 | `!ds switch --continue [ALIAS]` | Same, then send `continue` so the agent keeps working |
 | `!ds switch --cancel` | Cancel this chat's queued handoff |
 | `ds auto-switch [on\|off]` | Show or set automatic switch-and-continue when usage runs out (default on) |
+| `ds slim-chats [on\|off]` | Show or set whether chats idle for 4 days lose what they no longer show (default off) |
 | `ds run [--account ALIAS] -- ARGS` | Launch Devin CLI with the selected profile |
 | `ds sessions` | List shared history for the current project |
 | `ds verify FIRST SECOND` | Check A → B → A login and local-history visibility |

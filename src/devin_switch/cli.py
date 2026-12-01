@@ -9,7 +9,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from devin_switch import browser, chrome_access, handoff, sessions
+from devin_switch import browser, chrome_access, handoff, sessions, slim
 from devin_switch.native import Native, find_binary
 from devin_switch.store import Account, Store, SwitchError
 
@@ -73,6 +73,11 @@ def parser() -> argparse.ArgumentParser:
         help="Show or set automatic switching when a chat runs out of usage",
     )
     auto.add_argument("state", nargs="?", choices=("on", "off"))
+    slimming = commands.add_parser(
+        "slim-chats",
+        help="Show or set whether chats left idle lose what they no longer show",
+    )
+    slimming.add_argument("state", nargs="?", choices=("on", "off"))
     close = commands.add_parser("close", help="Release a saved GUI chat's process when idle")
     close.add_argument("--run", required=True, help="Exact launch ID from ds sessions --gui")
     commands.add_parser("list", help="List registered accounts and the current selection")
@@ -290,6 +295,11 @@ def execute(args: argparse.Namespace, store: Store) -> int:
         if args.state:
             handoff.set_auto_switch(store, args.state == "on")
         print(handoff.auto_switch_status(store))
+        return 0
+    if args.command == "slim-chats":
+        if args.state:
+            store.set_setting("slim_chats", args.state == "on")
+        print(slim.status(store))
         return 0
     if args.command == "switch":
         if args.cancel and (args.account or args.follow_up):

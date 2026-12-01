@@ -393,3 +393,36 @@ def test_installed_cli_failed_host_login_behaves_like_no_relay(store, tmp_path, 
     without_relay = asyncio.run(open_new_chat(native, tmp_path))
     assert with_relay is not True
     assert with_relay == without_relay
+
+
+def test_installed_cli_loads_a_chat_that_was_slimmed(store, tmp_path, monkeypatch):
+    import time
+
+    import history_db
+
+    from devin_switch import slim
+
+    monkeypatch.chdir(tmp_path)
+    native = Native(store, Path(os.environ["DS_TEST_NATIVE"]))
+    account = store.accounts()[0]
+    assert native.sessions(account) == []  # The native creates its history database.
+    # A native that changes its history format must be checked again before chats are slimmed.
+    assert slim.schema(store) == slim.SCHEMA
+    database = store.root / "shared/cli/sessions.db"
+    with sqlite3.connect(database) as connection:
+        history_db.long_chat(connection, "slimmed", time.time() - 10 * 24 * 3600)
+        connection.execute("UPDATE sessions SET working_directory = ?", (str(tmp_path),))
+    store.set_setting("slim_chats", True)
+
+    async def load():
+        async with native_acp(native, account, tmp_path) as request:
+            return await request(
+                "session/load", {"sessionId": "slimmed", "cwd": str(tmp_path), "mcpServers": []}
+            )
+
+    assert "result" in asyncio.run(load())
+    assert slim.slim(store).rows == 5
+    assert "result" in asyncio.run(load())
+    # Loading appends to the current chain; nothing the slimming removed came back.
+    assert set(history_db.nodes(database, "slimmed")) >= {0, 1, 2, 3, 20, 21, 22, 23, 24}
+    assert not {4, 5, 10, 11, 12} & set(history_db.nodes(database, "slimmed"))

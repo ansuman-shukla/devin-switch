@@ -216,6 +216,16 @@ class Store:
         write_json(path, now)
         return True
 
+    def set_setting(self, name: str, value: object) -> None:
+        """Change one of the user's settings, keeping the others."""
+        path = self.root / "settings.json"
+        with self.lock(timeout=5):
+            try:
+                current = json.loads(path.read_text())
+            except (OSError, ValueError):
+                current = {}
+            write_json(path, {**(current if isinstance(current, dict) else {}), name: value})
+
     def directory(self, name: str) -> Path:
         return self.root / "accounts" / validate_name(name)
 

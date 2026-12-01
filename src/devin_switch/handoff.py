@@ -54,15 +54,7 @@ def auto_switch_enabled(store: Store) -> bool:
 
 
 def set_auto_switch(store: Store, enabled: bool) -> None:
-    with store.lock(timeout=5):
-        try:
-            current = json.loads(settings_path(store).read_text())
-        except (OSError, ValueError):
-            current = {}
-        write_json(
-            settings_path(store),
-            {**(current if isinstance(current, dict) else {}), "auto_switch": enabled},
-        )
+    store.set_setting("auto_switch", enabled)
 
 
 def auto_switch_status(store: Store) -> str:

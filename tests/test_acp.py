@@ -1447,6 +1447,30 @@ def test_gui_bridge_upkeep_prunes_stale_native_cache_copies(acp_native):
     assert fresh.exists()
 
 
+def test_gui_bridge_upkeep_slims_idle_chats_once_turned_on(native):
+    import sqlite3
+
+    import history_db
+
+    store = native.store
+    database = history_db.create(store)
+    with sqlite3.connect(database) as connection:
+        history_db.long_chat(connection, "idle", time.time() - 10 * 24 * 3600)
+
+    async def upkeep():
+        bridge = acp.Bridge(native, lambda message: asyncio.sleep(0))
+        try:
+            await bridge.upkeep()
+        finally:
+            await bridge.close()
+
+    asyncio.run(upkeep())
+    assert len(history_db.nodes(database, "idle")) == 14
+    store.set_setting("slim_chats", True)
+    asyncio.run(upkeep())
+    assert len(history_db.nodes(database, "idle")) == 9
+
+
 def test_gui_handoff_waits_for_inflight_controls_and_restores_their_settings(
     acp_native, tmp_path, monkeypatch
 ):

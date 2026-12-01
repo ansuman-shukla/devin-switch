@@ -17,6 +17,7 @@ from devin_switch import (
     relay,
     sessions,
     side,
+    slim,
     subagent_tab,
     subagents,
     tool_folders,
@@ -1536,13 +1537,14 @@ class Bridge:
         """Daily housekeeping, in the background and never during a chat open.
 
         Old launch records slow every chat open; native logs, the native's cache copies and
-        agent-browser caches were never deleted; and tool folders that logins filled
-        privately are moved to the one shared copy.
+        agent-browser caches were never deleted; chats left idle keep rows they no longer
+        show; and tool folders that logins filled privately are moved to the one shared copy.
         """
         for task in (
             sessions.prune,
             sessions.prune_logs,
             sessions.prune_cache,
+            slim.slim,
             agent_browser.sweep,
             tool_folders.adopt,
         ):
